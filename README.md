@@ -87,6 +87,12 @@ Available versions are listed in
 [maven/ai/amani/android/AmaniAi](maven/ai/amani/android/AmaniAi). Release notes are on the
 [Releases](../../releases) page.
 
+## License
+
+The SDK is proprietary and licensed under the
+[Amani SDK License Agreement](https://amani.ai/sdk-license/). The POMs of new versions declare it in
+their `<licenses>` section.
+
 ## Verifying the SDK
 
 Each version folder in this GitHub repository contains a `SHA256SUMS` file with the SHA-256 of every file of

@@ -12,7 +12,9 @@ the documentation site, e.g.
 Leave the section empty to publish the release with "Maintenance release.".
 This repository is public: no source commits, obfuscation/R8 figures, mapping files, local paths
 or e-mails in the notes or files. "Verify publish PR" rejects release.json keys outside the
-allowlist and such terms in RELEASE_NOTES.md.
+allowlist and such terms in RELEASE_NOTES.md. It also rejects a new version whose POM does not
+declare the Amani SDK license (repository variable SDK_LICENSE_URL); "Open release PR" adds it to
+branches pushed by a maintainer.
 -->
 
 ### Release notes
