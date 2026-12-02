@@ -3,6 +3,7 @@ name: Verify publish PR
 # Required status check on main. A pull request may only ADD new version folders under maven/ (plus
 # the regenerated maven-metadata.xml next to them): no published file is ever changed or deleted. Every added folder must contain only its artifacts,
 # their checksum files, SHA256SUMS, RELEASE_NOTES.md and release.json, all consistent with the bytes;
+# its POM must declare the Amani SDK license (<licenses> → repository variable SDK_LICENSE_URL);
 # its tag must not exist yet; the branch must say what the pull request is (release/<version>: exactly
 # that one new version; release/backfill-…: only backfilled versions); and the pull request must come
 # from this repository, opened by github-actions[bot] (open-release-pr.yml, for a branch a maintainer
@@ -140,14 +141,19 @@ jobs:
             exit 1
           fi
 
-      - name: Verify contents, checksums and release.json
+      - name: Verify contents, checksums, POM license and release.json
+        env:
+          # Repository variable: URL of the Amani SDK License Agreement. Every NEW version's POM
+          # must declare it (open-release-pr.yml adds it); published versions are never changed.
+          LICENSE_URL: ${{ vars.SDK_LICENSE_URL }}
         run: |
           set -euo pipefail
           [ -s "$RUNNER_TEMP/dirs.txt" ] || { echo "No version folders added."; exit 0; }
+          [ -n "$LICENSE_URL" ] || { echo "::error::Repository variable SDK_LICENSE_URL is not set (Settings > Secrets and variables > Actions > Variables)."; exit 1; }
           # Trusted script from main, PR files as data.
           SCRIPT="$GITHUB_WORKSPACE/scripts/maven_site.py"
           cd "$RUNNER_TEMP/pr"
-          xargs python3 -I "$SCRIPT" verify maven < "$RUNNER_TEMP/dirs.txt"
+          xargs python3 -I "$SCRIPT" verify --license-url "$LICENSE_URL" maven <"$RUNNER_TEMP/dirs.txt"
 
       - name: maven-metadata.xml matches the version folders
         run: |

@@ -9,6 +9,7 @@ The repository keeps one folder per published version under maven/, e.g.
         <artifactId>-<version>-sources.jar  (+ checksums)
         <artifactId>-<version>.module  (+ checksums; only modules that publish Gradle Module Metadata)
         SHA256SUMS          sha256sum output for every artifact above
+                            (a new version's .pom must declare the Amani SDK license, see add-license)
         RELEASE_NOTES.md    GitHub Release body
         release.json        {"groupId", "artifactId", "version", "tag", "prerelease", "createdAt"}
                             (+ "backfilled", "sourceTag"; no other key is accepted, see RELEASE_KEYS)
@@ -18,7 +19,8 @@ maven-metadata.xml (+ .sha1 .sha256) is committed too: a release pull request ad
 and regenerates that file with `metadata`; the PR check compares it with `check-metadata`. It has no
 timestamp, so the same folders always give the same bytes.
 
-    python3 -I scripts/maven_site.py verify maven [VERSION_DIR ...]
+    python3 -I scripts/maven_site.py verify maven [VERSION_DIR ...] [--license-url URL]
+    python3 -I scripts/maven_site.py add-license VERSION_DIR ... --license-url URL
     python3 -I scripts/maven_site.py metadata maven           # (re)write maven-metadata.xml files
     python3 -I scripts/maven_site.py check-metadata maven     # committed metadata == folders
     python3 -I scripts/maven_site.py pending maven            # one JSON line per version folder
@@ -32,6 +34,7 @@ import json
 import os
 import re
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 # Per-file checksums served next to every artifact. .sha1 is what Maven and Gradle clients look for
@@ -69,6 +72,48 @@ FORBIDDEN_NOTES = re.compile(r"obfuscat|renamedClasses|totalClasses|minifyEnable
                              r"sourceCommit|appConstants|/Users/|/home/|C:\\", re.I)
 
 
+# New versions' POMs must declare the Amani SDK license: customers' artifact firewalls (e.g. JFrog
+# Curation "Block Unidentified Licenses") reject artifacts whose POM has no <licenses> section.
+# The URL comes from repository variable SDK_LICENSE_URL (passed as --license-url). Versions that
+# were published before this rule are never changed, so `verify` checks the license only when the
+# workflow passes --license-url (new version folders of a release pull request).
+LICENSE_NAME = "Amani SDK License Agreement"
+LICENSE_COMMENT = "Proprietary. LicenseRef-Amani-SDK-1.0"
+LICENSE_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/-]*)?$")
+
+
+def license_element(url, indent="    "):
+    return (f"{indent}<license>\n"
+            f"{indent}  <name>{LICENSE_NAME}</name>\n"
+            f"{indent}  <url>{url}</url>\n"
+            f"{indent}  <distribution>repo</distribution>\n"
+            f"{indent}  <comments>{LICENSE_COMMENT}</comments>\n"
+            f"{indent}</license>\n")
+
+
+def check_license_url(url):
+    if not LICENSE_URL_RE.match(url or ""):
+        raise SystemExit(f"::error::License URL '{url}' is not a plain https URL "
+                         f"(set repository variable SDK_LICENSE_URL).")
+
+
+def pom_license_problem(pom, url):
+    """None when the POM declares the Amani SDK license with this URL, else what is wrong.
+    The POM is only parsed as data (ElementTree resolves no external entities)."""
+    try:
+        root = ET.parse(pom).getroot()
+    except (ET.ParseError, OSError) as exc:
+        return f"is not valid XML ({exc})"
+    ns = root.tag[:root.tag.index("}") + 1] if root.tag.startswith("{") else ""
+    for lic in root.findall(f"{ns}licenses/{ns}license"):
+        if (lic.findtext(f"{ns}name") or "").strip() == LICENSE_NAME \
+                and (lic.findtext(f"{ns}url") or "").strip() == url:
+            return None
+    return (f"does not declare the Amani SDK license (<licenses><license> with <name>{LICENSE_NAME}"
+            f"</name> and <url>{url}</url>). The release workflow adds it to branches pushed by a "
+            f"maintainer; otherwise add it in the SDK repository's publishing config.")
+
+
 # Tag of a version in its public repository: artifactId → prefix + version.
 TAG_PREFIX = {"AmaniAi": "v", "amani-speech-verifier": "speech-v"}
 
@@ -103,8 +148,9 @@ def version_key(version):
 
 
 # ── verify ───────────────────────────────────────────────────────────────────────────────────────
-def verify_dir(vdir):
-    """Returns a list of problems for one version folder (empty when it is consistent)."""
+def verify_dir(vdir, license_url=None):
+    """Returns a list of problems for one version folder (empty when it is consistent).
+    With license_url, its POM must also declare the Amani SDK license with that URL."""
     problems = []
     try:
         rel = load_release(vdir)
@@ -145,6 +191,12 @@ def verify_dir(vdir):
     for required in (f"{base}.aar", f"{base}.pom"):
         if required not in sums:
             problems.append(f"{vdir}: SHA256SUMS does not list {required}")
+    pom = vdir / f"{base}.pom"
+    # Backfilled versions are old versions published elsewhere first: their POM stays as it was.
+    if license_url and rel.get("backfilled") is not True and pom.is_file() and not pom.is_symlink():
+        lic = pom_license_problem(pom, license_url)
+        if lic:
+            problems.append(f"{vdir}: {pom.name} {lic}")
     for name, expected_sha in sums.items():
         f = vdir / name
         if not f.is_file():
@@ -177,12 +229,80 @@ def cmd_verify(args):
     if not dirs:
         print("No version folders found.")
         return 0
-    problems = [p for d in dirs for p in verify_dir(d)]
+    if args.license_url is not None:
+        check_license_url(args.license_url)
+    problems = [p for d in dirs for p in verify_dir(d, args.license_url)]
     for d in dirs:
         print(f"checked {d}")
     for p in problems:
         print(f"::error::{p}")
     return 1 if problems else 0
+
+
+# ── add-license ──────────────────────────────────────────────────────────────────────────────────
+def add_license(vdir, url):
+    """Adds the Amani SDK license to the POM of one (new, unpublished) version folder and rewrites
+    its .sha1/.sha256, its SHA256SUMS line and its hash in RELEASE_NOTES.md. True when it changed
+    the POM, False when the POM already declares the license. Only text is edited: the rest of the
+    POM keeps its exact bytes."""
+    rel = load_release(vdir)
+    if rel.get("backfilled") is True:
+        return False   # old version: its POM stays byte-identical to the one published elsewhere
+    pom = vdir / f"{rel['artifactId']}-{rel['version']}.pom"
+    if pom.is_symlink() or not pom.is_file():
+        raise SystemExit(f"::error::{pom} is missing")
+    problem = pom_license_problem(pom, url)
+    if problem is None:
+        return False
+    if problem.startswith("is not valid XML"):
+        raise SystemExit(f"::error::{pom} {problem}")
+    old = pom.read_bytes()
+    text = old.decode("utf-8")
+    if re.search(r"<licenses\s*/>", text):
+        raise SystemExit(f"::error::{pom} has an empty <licenses/> element — fix it in the SDK repository.")
+    m = re.search(r"<licenses>[ \t]*\r?\n", text)
+    if m:   # keep the licenses the SDK repository declared, add ours first
+        text = text[:m.end()] + license_element(url) + text[m.end():]
+    else:
+        block = "  <licenses>\n" + license_element(url) + "  </licenses>\n"
+        m = re.search(r"^[ \t]*</packaging>[ \t]*\r?\n", text, re.M) \
+            or re.search(r"^[ \t]*<dependencies>", text, re.M)
+        if m and m.group(0).lstrip().startswith("</packaging>"):
+            text = text[:m.end()] + block + text[m.end():]
+        elif m:
+            text = text[:m.start()] + block + text[m.start():]
+        else:
+            end = text.rindex("</project>")
+            text = text[:end] + block + text[end:]
+    new = text.encode("utf-8")
+    pom.write_bytes(new)
+    if pom_license_problem(pom, url) is not None:
+        pom.write_bytes(old)
+        raise SystemExit(f"::error::Could not add the license to {pom}")
+    old_sha, new_sha = hashlib.sha256(old).hexdigest(), hashlib.sha256(new).hexdigest()
+    write_checksums(pom)
+    sums = vdir / "SHA256SUMS"
+    content = sums.read_text()
+    if content.count(old_sha) != 1:
+        raise SystemExit(f"::error::{sums} does not list the POM's SHA-256 exactly once")
+    sums.write_text(content.replace(old_sha, new_sha))
+    notes = vdir / "RELEASE_NOTES.md"
+    if notes.is_file():
+        notes.write_text(notes.read_text().replace(old_sha, new_sha))
+    return True
+
+
+def cmd_add_license(args):
+    check_license_url(args.license_url)
+    for d in args.version_dirs:
+        changed = add_license(Path(d), args.license_url)
+        print(f"{'added the license to' if changed else 'unchanged (licensed or backfilled):'} {d}")
+        problems = verify_dir(Path(d), args.license_url)
+        for p in problems:
+            print(f"::error::{p}")
+        if problems:
+            return 1
+    return 0
 
 
 # ── maven-metadata.xml ───────────────────────────────────────────────────────────────────────────
@@ -338,6 +458,11 @@ def main():
     v = sub.add_parser("verify")
     v.add_argument("maven_dir")
     v.add_argument("dirs", nargs="*", help="version folders to check (default: all)")
+    v.add_argument("--license-url", default=None,
+                   help="also require the Amani SDK license with this URL in each POM")
+    a = sub.add_parser("add-license")
+    a.add_argument("version_dirs", nargs="+")
+    a.add_argument("--license-url", required=True)
     m = sub.add_parser("metadata")
     m.add_argument("maven_dir")
     c = sub.add_parser("check-metadata")
@@ -349,7 +474,7 @@ def main():
     n.add_argument("--pr-body-file", default="")
     n.add_argument("--maven-url", default="")
     args = parser.parse_args()
-    return {"verify": cmd_verify, "metadata": cmd_metadata, "check-metadata": cmd_check_metadata,
+    return {"verify": cmd_verify, "add-license": cmd_add_license, "metadata": cmd_metadata, "check-metadata": cmd_check_metadata,
             "pending": cmd_pending, "notes": cmd_notes}[args.cmd](args)
 
 

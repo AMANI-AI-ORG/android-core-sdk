@@ -16,12 +16,16 @@ name: Open release PR
 # opens its own PR) are skipped. Restrict who may create/update release/** branches (ruleset) to the
 # LOCAL_PUBLISHERS: a push-run workflow comes from the pushed branch.
 
+# Before opening the pull request (and on every later push to the branch), it adds the Amani SDK
+# license (repository variable SDK_LICENSE_URL) to the POM of each new, not backfilled, version that
+# has none, with one commit by github-actions[bot]. Published versions are never changed.
+
 on:
   push:
     branches: ['release/**']
 
 permissions:
-  contents: read
+  contents: write        # adds the license commit to the pushed release branch
   pull-requests: write
 
 concurrency:
@@ -56,6 +60,7 @@ jobs:
             echo "::error::$BRANCH is not release/<version> or release/backfill-… — no pull request opened."
             exit 1
           fi
+          echo "allowed=true" >> "$GITHUB_OUTPUT"
           n="$(gh pr list -R "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number --jq 'length')"
           if [ "$n" != 0 ]; then
             echo "::notice::$BRANCH already has an open pull request — it shows the new commits; nothing to do."
@@ -63,20 +68,63 @@ jobs:
           fi
           echo "open=true" >> "$GITHUB_OUTPUT"
 
-      # main: the trusted PR template; the pushed branch is only read (git show), never executed.
+      # main: the trusted PR template and scripts/maven_site.py; the pushed branch is only read or
+      # edited as data (git show, POM text), never executed.
       - uses: actions/checkout@v4
-        if: steps.check.outputs.open == 'true'
+        if: steps.check.outputs.allowed == 'true'
         with:
           ref: main
           fetch-depth: 0
           persist-credentials: false
+
+      # Every new (not backfilled) version's POM must declare the Amani SDK license (checked by
+      # "Verify publish PR"). When the pushed POM has none, add it here with main's script, refresh
+      # the POM's checksums, SHA256SUMS and RELEASE_NOTES.md, and push one commit by
+      # github-actions[bot] to the release branch. Runs on every push, also when the PR is open.
+      # Needs repository variable SDK_LICENSE_URL, and GitHub Actions allowed to push to release/**
+      # (bypass in the ruleset that restricts those branches).
+      - name: Add the license to new POMs
+        id: license
+        if: steps.check.outputs.allowed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+          LICENSE_URL: ${{ vars.SDK_LICENSE_URL }}
+        run: |
+          set -euo pipefail
+          echo "head=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          [ -n "$LICENSE_URL" ] || { echo "::error::Repository variable SDK_LICENSE_URL is not set (Settings > Secrets and variables > Actions > Variables)."; exit 1; }
+          git fetch --quiet --no-tags origin "+refs/heads/${BRANCH}:refs/remotes/push/head"
+          [ "$(git rev-parse refs/remotes/push/head)" = "$HEAD_SHA" ] \
+            || { echo "::error::$BRANCH moved — the newer push handles it."; exit 1; }
+          git diff --name-only --diff-filter=A "origin/main...${HEAD_SHA}" -- maven \
+            | sed -n 's#/release\.json$##p' > "$RUNNER_TEMP/license-dirs.txt"
+          [ -s "$RUNNER_TEMP/license-dirs.txt" ] || { echo "No version folder added."; exit 0; }
+          git worktree add --quiet --detach "$RUNNER_TEMP/branch" "$HEAD_SHA"
+          cd "$RUNNER_TEMP/branch"
+          xargs python3 -I "$GITHUB_WORKSPACE/scripts/maven_site.py" add-license \
+            --license-url "$LICENSE_URL" < "$RUNNER_TEMP/license-dirs.txt"
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Every new POM already declares the license."; exit 0
+          fi
+          git add -A maven
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --quiet -m "chore(release): add Amani SDK license to POM"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          # Fast-forward only: fails if the branch moved meanwhile (the newer push handles it).
+          git -c http.extraheader="AUTHORIZATION: basic ${auth}" \
+            push --quiet origin "HEAD:refs/heads/${BRANCH}"
+          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Added the license to the new POMs: $(git rev-parse --short HEAD)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Title and body
         id: text
         if: steps.check.outputs.open == 'true'
         env:
           BRANCH: ${{ github.ref_name }}
-          HEAD_SHA: ${{ github.sha }}
+          HEAD_SHA: ${{ steps.license.outputs.head }}
           ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
