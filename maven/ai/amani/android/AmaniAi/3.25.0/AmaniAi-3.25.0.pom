@@ -5,6 +5,14 @@
   <artifactId>AmaniAi</artifactId>
   <version>3.25.0</version>
   <packaging>aar</packaging>
+  <licenses>
+    <license>
+      <name>Amani SDK License Agreement</name>
+      <url>https://amani.ai/sdk-license/</url>
+      <distribution>repo</distribution>
+      <comments>Proprietary. LicenseRef-Amani-SDK-1.0</comments>
+    </license>
+  </licenses>
   <dependencies>
     <dependency>
       <groupId>androidx.databinding</groupId>

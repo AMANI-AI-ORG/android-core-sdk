@@ -15,7 +15,7 @@
 |---|---|
 | `AmaniAi-3.25.0-sources.jar` | `3aa0d924d1fd9cadbba4035fff7114b0bffe2df60e785e5ed360659a0beac383` |
 | `AmaniAi-3.25.0.aar` | `507291f9265cb5c2657ae5b1362af8d1cc21a9a4ec9f3ff842f638b49945b39a` |
-| `AmaniAi-3.25.0.pom` | `ae0b7635b75ecc1f216d256a26a27decc28f7a3173bda00e40bf8655a02b57b4` |
+| `AmaniAi-3.25.0.pom` | `e3743bf8dc53d9029f74becd7c4f50b137817f380c7898b6535e39aef8f39a7a` |
 
 Verify a downloaded file:
 
